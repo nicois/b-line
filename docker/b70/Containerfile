@@ -54,11 +54,13 @@ COPY scripts/b70/build.sh scripts/b70/env-neo.sh scripts/b70/
 ARG JOBS=6
 ARG XEN_BUILD_REV=
 RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh
-# The CPU-only gates (some read scripts/ and models/): they build on the compile above, so a change to a script
+# The CPU-only gates (some read scripts/, models/, docs/ and NOTICE): they build on the compile above, so a change to one of them
 # rebuilds no engine code. Since v1.0.0 the gates are strict — build.sh --test fails on any failure and the old
 # known-failures note is gone — so a red gate stops the image build here.
 COPY scripts/ scripts/
 COPY models/ models/
+COPY docs/ docs/
+COPY NOTICE ./
 RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh --test
 RUN mkdir -p /stage/build && \
     find build -maxdepth 1 -type f \( -name 'xenithium-*' ! -name 'xenithium-test-*' -o -name '*.so' \) \
