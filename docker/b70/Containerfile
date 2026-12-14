@@ -55,7 +55,8 @@ ARG JOBS=6
 ARG XEN_BUILD_REV=
 RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh
 # The CPU-only gates (some read scripts/ and models/): they build on the compile above, so a change to a script
-# rebuilds no engine code. Known failures (thinking-budget-host, sometimes launch-host) do not stop the build.
+# rebuilds no engine code. Since v1.0.0 the gates are strict — build.sh --test fails on any failure and the old
+# known-failures note is gone — so a red gate stops the image build here.
 COPY scripts/ scripts/
 COPY models/ models/
 RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh --test
