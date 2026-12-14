@@ -1,0 +1,89 @@
+# Qwen4 port of Xenithium for one Arc Pro B70, built the way docs/b70-cookbook.md builds it, inside Ubuntu 26.04 so
+# it runs on any host distro (the host supplies only the xe kernel driver and /dev/dri).
+#
+# Differences from docker/Dockerfile: the engine's device code is compiled by, and runs on, Intel's compute-runtime
+# 26.44 (scripts/b70/get-neo-26.44.sh + env-neo.sh), not the PPA's 26.35, which this port was not measured on.
+#
+#   podman build -f docker/b70/Containerfile --build-arg XEN_BUILD_REV=$(git describe --always --dirty) \
+#     -t xenithium-b70:latest .          (from the repo root)
+#
+# Layer caching: each step copies only what it reads, so a rebuild redoes only what a change touches:
+#   docs, README, CHANGES, proof/        nothing (not copied)
+#   scripts/ (other than the four below), models/   the host gates and the runtime stage, not the compile
+#   src/ include/ tools/ tests/ cmake/ CMakeLists.txt, the build scripts   the compile
+#   get-neo-26.44.sh                     the runtime download only; install-deps.sh / deps.lock: the compiler deps only
+# XEN_BUILD_REV is part of the compile step's cache key: a new value recompiles. `git describe` changes with every
+# commit; to keep the cache over docs-only commits, pass the last commit that touched the compile's inputs instead
+# (git log -1 --format=%h -- CMakeLists.txt cmake include src tools tests scripts/quiet-device-link.sh
+# scripts/oneapi-env.sh scripts/b70/build.sh scripts/b70/env-neo.sh).
+#
+# Commands (docker/b70/entrypoint.sh):  serve [server flags]   -> scripts/b70/serve-1card.sh
+#                                       <anything else>        -> run with oneAPI + the 26.44 runtime in the env
+ARG BASE=ubuntu:26.04
+
+# ---------------------------------------------------------------- neo: GPU runtime 26.44 (unpacked, not installed)
+# Its own stage: independent of the compiler deps (a change to either does not refetch the other; podman build
+# --jobs 2 runs them side by side).
+FROM ${BASE} AS neo
+WORKDIR /opt/xenithium
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+COPY scripts/b70/get-neo-26.44.sh scripts/b70/
+RUN NEO_DIR=/opt/neo-26.44.40734.8 scripts/b70/get-neo-26.44.sh && rm -rf /opt/neo-26.44.40734.8/debs
+
+# ---------------------------------------------------------------- deps: compiler, oneDNN
+FROM ${BASE} AS deps
+WORKDIR /opt/xenithium
+COPY docker/keys/ docker/keys/
+COPY docker/deps.lock docker/
+COPY scripts/install-deps.sh scripts/
+RUN XEN_DEPS=locked XEN_DEPS_STRICT=1 scripts/install-deps.sh && rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------- build: scripts/b70/build.sh (cookbook step 3)
+FROM deps AS build
+COPY --from=neo /opt/neo-26.44.40734.8 /opt/neo-26.44.40734.8
+ENV XEN_ONEAPI=/opt/intel/oneapi/2026.2 NEO_DIR=/opt/neo-26.44.40734.8
+# the compile's inputs only
+COPY CMakeLists.txt ./
+COPY cmake/ cmake/
+COPY include/ include/
+COPY src/ src/
+COPY tools/ tools/
+COPY tests/ tests/
+COPY scripts/quiet-device-link.sh scripts/oneapi-env.sh scripts/
+COPY scripts/b70/build.sh scripts/b70/env-neo.sh scripts/b70/
+ARG JOBS=6
+ARG XEN_BUILD_REV=
+RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh
+# The CPU-only gates (some read scripts/ and models/): they build on the compile above, so a change to a script
+# rebuilds no engine code. Known failures (thinking-budget-host, sometimes launch-host) do not stop the build.
+COPY scripts/ scripts/
+COPY models/ models/
+RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh --test
+RUN mkdir -p /stage/build && \
+    find build -maxdepth 1 -type f \( -name 'xenithium-*' ! -name 'xenithium-test-*' -o -name '*.so' \) \
+      -exec cp -a {} /stage/build/ \; && ls /stage/build
+
+# ---------------------------------------------------------------- runtime
+FROM ${BASE} AS runtime
+LABEL org.xenithium=1
+WORKDIR /opt/xenithium
+COPY docker/keys/ docker/keys/
+COPY docker/deps.lock docker/
+COPY scripts/install-deps.sh scripts/
+RUN XEN_DEPS=locked XEN_DEPS_STRICT=1 scripts/install-deps.sh --runtime && rm -rf /var/lib/apt/lists/*
+COPY --from=neo /opt/neo-26.44.40734.8 /opt/neo-26.44.40734.8
+COPY --from=build /stage/build/ build/
+COPY scripts/ scripts/
+COPY models/presets/ models/presets/
+COPY docker/b70/entrypoint.sh docker/b70/
+ENV XEN_ONEAPI=/opt/intel/oneapi/2026.2 NEO_DIR=/opt/neo-26.44.40734.8 ZE_ENABLE_VALIDATION_LAYER=0 \
+    HOME=/opt/xenithium/home
+# the server runs as an unprivileged uid: serve-1card.sh writes models/qwen4-35b-a3b.env, the server .cache/
+RUN mkdir -p home .cache && chmod 1777 home .cache models
+# every library must resolve with the 26.44 driver in front (a missing one makes SYCL report "no device")
+RUN bash -c 'set -euo pipefail; source scripts/oneapi-env.sh; source scripts/b70/env-neo.sh; \
+      export LD_LIBRARY_PATH=$PWD/build:$LD_LIBRARY_PATH; \
+      missing=$(ldd build/xenithium-* build/*.so "$NEO_DIR"/root/usr/lib/x86_64-linux-gnu/libze_intel_gpu.so.1 | grep "not found" || true); \
+      [[ -z "$missing" ]] || { echo "unresolved libraries:"; echo "$missing"; exit 1; }'
+ENTRYPOINT ["/opt/xenithium/docker/b70/entrypoint.sh"]
+CMD ["serve"]

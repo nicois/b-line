@@ -1,0 +1,56 @@
+# Quadlet: our Qwen4 port of Xenithium on one Arc Pro B70 (docs/b70-cookbook.md, one card).
+# Install: docker/b70/setup-root.sh install  (copies this to /etc/containers/systemd/, then systemctl daemon-reload)
+# Start:   systemctl start xenithium-qwen4   (stops llama-sycl / qwen-image-sycl first: they share the card)
+# Back:    systemctl start llama-sycl        (stops this one)
+[Unit]
+Description=Xenithium Qwen4-35B-A3B on Intel Arc Pro B70 (1 card, DFlash2 drafter)
+Wants=network-online.target
+After=network-online.target
+# the auto KV pool takes all the VRAM the weights leave: nothing else may hold the card
+Conflicts=llama-sycl.service qwen-image-sycl.service
+After=llama-sycl.service qwen-image-sycl.service
+
+[Container]
+Image=localhost/xenithium-b70:latest
+Pull=never
+ContainerName=xenithium-qwen4
+SecurityLabelDisable=true
+StopTimeout=30
+
+AddDevice=/dev/dri
+User=1001
+Group=1001
+GroupAdd=105
+GroupAdd=39
+PodmanArgs=--ulimit=memlock=-1:-1
+
+# same port and key as llama-sycl, so clients keep their URL and key (the model name is qwen4-35b-a3b)
+PublishPort=8080:8000
+Volume=/barracuda/xenithium:/barracuda/xenithium:ro
+Volume=/etc/xenithium/api-key:/run/xenithium/api-key:ro
+
+Environment=CARD=0
+Environment=HOST=0.0.0.0
+Environment=PORT=8000
+Environment=MODEL=/barracuda/xenithium/models/qwen4-35b-a3b-w4
+#Environment=MODEL=/barracuda/xenithium/models/qwen4-35b-a3b-uncensored-w4
+Environment=DRAFTER=/barracuda/xenithium/models-src/Qwen4-35B-A3B-Dflash2
+# concurrent decoding slots (the server's --slots); serve-1card.sh defaults to 16 when unset
+Environment=XEN_SLOTS=4
+# VRAM headroom for allocations above the auto KV pool: 1.6 (the serve-1card.sh default) lost to
+# UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY on 2026-12-10 with the pool pinned near its 1M-token cap
+Environment=XEN_RESERVE=2.5
+# XEN_RESERVE=1.6 (set by serve-1card.sh) is required with vision on; XEN_EFFORT_RAISE=1 maps "high" to "xhigh"
+#Environment=XEN_EFFORT_RAISE=1
+# sampling for requests that send none (omp sends none): Qwen's recommended 0.6 instead of the checkpoint's 1.0,
+# as measured in docs/qwen4-best-answers.md; top_p 0.95 / top_k 20 already come from the checkpoint
+Environment=XEN_TEMPERATURE=0.6
+#Environment=XEN_VISION=0
+
+Exec=serve --api-key-file /run/xenithium/api-key
+
+[Service]
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=900
+# no [Install]: started by hand while llama-sycl stays the boot default

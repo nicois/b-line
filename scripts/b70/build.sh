@@ -13,6 +13,8 @@
 #                      via scripts/oneapi-env.sh; a component-layout install without that folder is found through
 #                      setvars.sh or $ONEAPI_ROOT/compiler/<ver >= 2026.2>/bin)
 #   ZE_LOADER_DIR=...  optional loader build (default $HOME/ze-loader-1.34.0 if it exists; else the system libze-dev)
+#   XEN_BUILD_REV=...  the revision the server reports (GET /v1/models) when the tree has no .git (a container build);
+#                      a checkout reports its own `git describe`
 #   JOBS=...           parallel jobs (default: nproc). We built with 16 jobs on a 512 GiB host; if the build runs out
 #                      of memory on a smaller one, lower JOBS.
 set -euo pipefail
@@ -44,6 +46,7 @@ if [ -n "${ZE_LOADER_DIR:-}" ]; then
   EXTRA=(-DCMAKE_EXE_LINKER_FLAGS="-L$ZE_LOADER_DIR/lib" -DCMAKE_SHARED_LINKER_FLAGS="-L$ZE_LOADER_DIR/lib")
 fi
 
+[ -n "${XEN_BUILD_REV:-}" ] && EXTRA+=(-DXENITHIUM_BUILD_REV="$XEN_BUILD_REV")
 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release "${EXTRA[@]}"
 cmake --build "$BUILD" -j "$JOBS" --target xenithium-server xenithium-bake xenithium-inspect xenithium-probe \
   xenithium-bench xenithium-render-tokens xenithium-launch
