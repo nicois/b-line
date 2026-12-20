@@ -2,6 +2,8 @@
 # Install: docker/b70/setup-root.sh install  (copies this to /etc/containers/systemd/, then systemctl daemon-reload)
 # Start:   systemctl start xenithium-qwen4   (stops llama-sycl / qwen-image-sycl first: they share the card)
 # Back:    systemctl start llama-sycl        (stops this one)
+# Synced to the deployed /etc unit on 2026-12-20: Tier-2 KV spill wiring, start-rate limits, mount ordering,
+# and the locally chosen sampling knobs.
 [Unit]
 Description=Xenithium Qwen4-35B-A3B on Intel Arc Pro B70 (1 card, DFlash2 drafter)
 Wants=network-online.target
@@ -9,6 +11,12 @@ After=network-online.target
 # the auto KV pool takes all the VRAM the weights leave: nothing else may hold the card
 Conflicts=llama-sycl.service qwen-image-sycl.service
 After=llama-sycl.service qwen-image-sycl.service
+# image storage and the model volume live on /barracuda: never start before it is mounted
+RequiresMountsFor=/barracuda
+# a lost image must fail loudly, not loop: with RestartSec=10 the built-in 5-in-10s limit can never fire
+# (one start per window) — that is how the 2026-12-20 image gap ran 273 restarts
+StartLimitIntervalSec=300
+StartLimitBurst=6
 
 [Container]
 Image=localhost/xenithium-b70:latest
@@ -28,6 +36,9 @@ PodmanArgs=--ulimit=memlock=-1:-1
 PublishPort=8080:8000
 Volume=/barracuda/xenithium:/barracuda/xenithium:ro
 Volume=/etc/xenithium/api-key:/run/xenithium/api-key:ro
+# Tier-2 KV spill lands on NVMe (/var/lib is nvme0n1p6, the same btrfs as /home); the /barracuda mount is :ro.
+# The host dir must be writable by the container's uid 1001: sudo chown -R 1001:1001 /var/lib/xenithium
+Volume=/var/lib/xenithium:/var/lib/xenithium:rw
 
 Environment=CARD=0
 Environment=HOST=0.0.0.0
@@ -37,20 +48,37 @@ Environment=MODEL=/barracuda/xenithium/models/qwen4-35b-a3b-w4
 Environment=DRAFTER=/barracuda/xenithium/models-src/Qwen4-35B-A3B-Dflash2
 # concurrent decoding slots (the server's --slots); serve-1card.sh defaults to 16 when unset
 Environment=XEN_SLOTS=4
-# VRAM headroom for allocations above the auto KV pool: 1.6 (the serve-1card.sh default) lost to
-# UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY on 2026-12-10 with the pool pinned near its 1M-token cap
-Environment=XEN_RESERVE=2.5
-# XEN_RESERVE=1.6 (set by serve-1card.sh) is required with vision on; XEN_EFFORT_RAISE=1 maps "high" to "xhigh"
-#Environment=XEN_EFFORT_RAISE=1
-# sampling for requests that send none (omp sends none): Qwen's recommended 0.6 instead of the checkpoint's 1.0,
-# as measured in docs/qwen4-best-answers.md; top_p 0.95 / top_k 20 already come from the checkpoint
-Environment=XEN_TEMPERATURE=0.6
+# VRAM headroom for allocations above the auto KV pool. Running 1.8 since 2026-12-20: the >= 1.6 floor with
+# vision on is met, the pool peaked ~720K of 1M tokens with 0 preemptions. History: 1.6 (the script default)
+# lost to UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY on 2026-12-10 with the pool pinned near its 1M cap — running
+# near that cap again wants 2.5 back (cost: ~90K pool tokens per 0.7 GiB).
+Environment=XEN_RESERVE=1.8
+# XEN_EFFORT_RAISE=0 is the official template; the script default 1 maps "high"/unset effort to "xhigh"
+# (deeper reasoning, slower replies). The deployed unit has run 0.
+Environment=XEN_EFFORT_RAISE=0
+# applies to every request that sends no sampling params (omp sends none); >0 also costs a little decode
+# speed — penalised requests sample from the whole vocabulary on the CPU (docs/server-env.md)
+Environment=XEN_PRESENCE_PENALTY=1.0
+# Tier-2 KV spill: parked conversations' KV images go to NVMe (see the Volume above). serve-1card.sh exports
+# the async-writer trio (XEN_SPILL_BATCH / XEN_SPILL_ASYNC / XEN_SPILL_STAGE_MIB) when this is set; the
+# min-tokens gate rides the Exec flag below. The dir is user data (index.bin holds prompt token IDs).
+Environment=XEN_KV_SPILL_DIR=/var/lib/xenithium/spill
+Environment=XEN_KV_SPILL_GIB=64
+# sampling for requests that send none (omp sends none): docs/qwen4-best-answers.md measures Qwen's
+# recommended 0.6 over the checkpoint's 1.0; this unit runs 0.8 as deployed (2026-12-20 sync). top_p 0.95 /
+# top_k 20 already come from the checkpoint
+Environment=XEN_TEMPERATURE=0.8
 #Environment=XEN_VISION=0
 
-Exec=serve --api-key-file /run/xenithium/api-key
+# only persist a conversation once its resume point passes 32,768 tokens: shorter sessions re-prefill
+# cheaper than a write, and the record budget (64, LRU) is count-based, not size-aware
+Exec=serve --api-key-file /run/xenithium/api-key --kv-spill-min-tokens 32768
 
 [Service]
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=900
-# no [Install]: started by hand while llama-sycl stays the boot default
+# the PLE table is mlocked and the KV pool is precious: never let the OOM killer choose this unit
+ManagedOOMPreference=avoid
+# no [Install]: started by hand while llama-sycl stays the boot default. The live /etc copy still carries a
+# legacy [Install] block — inert unless enabled, deliberately not reproduced here.
