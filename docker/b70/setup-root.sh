@@ -39,6 +39,7 @@ case "${1:-}" in
       chown root:1001 /etc/xenithium/api-key
     fi
     install -m 0644 "$REPO/docker/b70/xenithium-qwen4.container" /etc/containers/systemd/
+    install -m 0644 "$REPO/docker/b70/xenithium-muse.container" /etc/containers/systemd/
     systemctl daemon-reload
     systemctl status xenithium-qwen4.service --no-pager | head -3 || true
     ;;
