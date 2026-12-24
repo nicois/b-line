@@ -7,7 +7,10 @@
 # ocloc of compute-runtime 26.44 (IGC 2.43), the same runtime the server then runs on (env-neo.sh). CPU only; no card is used.
 #
 # Usage (from the port's repo root, after `git checkout <tag>`):
-#   scripts/b70/build.sh [--test]
+#   scripts/b70/build.sh [--all|--test]
+#     (no flag)   the seven app targets only
+#     --all       additionally build every remaining target (tests etc.), no ctest
+#     --test      --all plus the CPU-only host gates (ctest -L host)
 #   NEO_DIR=...        the unpacked runtime (default $HOME/neo-26.44.40734.8); export it if elsewhere
 #   XEN_ONEAPI=...     oneAPI 2026.2+'s umbrella folder (default: newest >= 2026.2 under $ONEAPI_ROOT or /opt/intel/oneapi,
 #                      via scripts/oneapi-env.sh; a component-layout install without that folder is found through
@@ -52,8 +55,19 @@ cmake --build "$BUILD" -j "$JOBS" --target xenithium-server xenithium-bake xenit
   xenithium-bench xenithium-render-tokens xenithium-launch
 sha256sum "$BUILD/xenithium-server"
 
-if [ "${1:-}" = --test ]; then
-  # CPU-only host test gates.
-  cmake --build "$BUILD" -j "$JOBS"
-  ctest --test-dir "$BUILD" -L host --output-on-failure
-fi
+case "${1:-}" in
+  "")
+    ;;
+  --all)
+    cmake --build "$BUILD" -j "$JOBS"
+    ;;
+  --test)
+    cmake --build "$BUILD" -j "$JOBS"
+    # CPU-only host test gates.
+    ctest --test-dir "$BUILD" -L host --output-on-failure
+    ;;
+  *)
+    echo "build.sh: unknown argument: $1 (see the header)" >&2
+    exit 2
+    ;;
+esac

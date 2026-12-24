@@ -9,8 +9,8 @@ Description=Xenithium Qwen4-35B-A3B on Intel Arc Pro B70 (1 card, DFlash2 drafte
 Wants=network-online.target
 After=network-online.target
 # the auto KV pool takes all the VRAM the weights leave: nothing else may hold the card
-Conflicts=llama-sycl.service qwen-image-sycl.service
-After=llama-sycl.service qwen-image-sycl.service
+Conflicts=llama-sycl.service qwen-image-sycl.service xenithium-muse.service
+After=llama-sycl.service qwen-image-sycl.service xenithium-muse.service
 # image storage and the model volume live on /barracuda: never start before it is mounted
 RequiresMountsFor=/barracuda
 # a lost image must fail loudly, not loop: with RestartSec=10 the built-in 5-in-10s limit can never fire

@@ -10,7 +10,7 @@
 # Layer caching: each step copies only what it reads, so a rebuild redoes only what a change touches:
 #   docs, README, CHANGES, proof/        nothing (not copied)
 #   scripts/ (other than the four below), models/   the host gates and the runtime stage, not the compile
-#   src/ include/ tools/ tests/ cmake/ CMakeLists.txt, the build scripts   the compile
+#   src/ include/ tools/ tests/ cmake/ CMakeLists.txt, the build scripts   the compile (build.sh --all: apps + test targets)
 #   get-neo-26.44.sh                     the runtime download only; install-deps.sh / deps.lock: the compiler deps only
 # XEN_BUILD_REV is part of the compile step's cache key: a new value recompiles. `git describe` changes with every
 # commit; to keep the cache over docs-only commits, pass the last commit that touched the compile's inputs instead
@@ -53,10 +53,14 @@ COPY scripts/quiet-device-link.sh scripts/oneapi-env.sh scripts/
 COPY scripts/b70/build.sh scripts/b70/env-neo.sh scripts/b70/
 ARG JOBS=6
 ARG XEN_BUILD_REV=
-RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh
+# --all builds the test targets in THIS layer, so the gates step below is effectively ctest-only:
+# a failed gate re-runs ctest on retry instead of recompiling every test TU first.
+RUN JOBS=${JOBS} XEN_BUILD_REV=${XEN_BUILD_REV} scripts/b70/build.sh --all
 # The CPU-only gates (some read scripts/, models/, docs/ and NOTICE): they build on the compile above, so a change to one of them
 # rebuilds no engine code. Since v1.0.0 the gates are strict — build.sh --test fails on any failure and the old
-# known-failures note is gone — so a red gate stops the image build here.
+# known-failures note is gone — so a red gate stops the image build here. The compile layer above
+# already built every target (--all), so --test's build phase is a ninja no-op and a retried gate
+# costs only ctest time.
 COPY scripts/ scripts/
 COPY models/ models/
 COPY docs/ docs/
